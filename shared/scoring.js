@@ -58,6 +58,11 @@ export const WEIGHTS = {
   // used because a member's own record already reflects part of it.
   seat: { chair: 0.16, vice: 0.08, member: 0.04 },
   topLeadership: 0.04,
+  // How much a bill's committee of referral says about where the next one will
+  // go, by session age. Steep on purpose: the House moved whole subjects between
+  // committees in 2026 (housing, energy, elections, alcohol…), so an older
+  // referral is only a tiebreaker when the latest session has few bills.
+  referral: [1, 0.15, 0.05],
   // "Best for Pinnacle": champion × (1 + accessBoost × access), access 0–1.
   accessBoost: 0.25,
   access: { 0: 0, 1: 0.4, 2: 0.7, 3: 1 },
@@ -75,7 +80,8 @@ const norm = s => String(s || '').toLowerCase().replace(/[\s–—-]+/g, ' ').re
 // bills:        [{ id, bill_number, title, outcome, status_stage, significance,
 //                  topic, subtopic, secondary, year }]   (topic codes, not ids)
 // sponsorships: [{ bill_id, legislator_id, role: 'primary'|'cosponsor' }]
-// legislators:  [{ id, name, party, chamber, district }]
+// legislators:  [{ id, name, party, chamber, district, from?, out? }]   (out = not serving next session:
+//                their bills still count as history, but they are never ranked)
 // power:        { [legislator_id]: { seats: { [committeeCode]: 'chair'|'vice'|'member' }, top: bool, posts: [] } }
 // Optional per-bill fields from the official record (data/mga.json): stage
 // (1 filed … 7 law), end ('w' withdrawn, 'u' unfavorable, 'v'/'vd' vetoed),
@@ -126,12 +132,12 @@ export function buildIndex({ bills, sponsorships, legislators, power = {}, major
   const scored = (b) => b.credit !== null && b.significance !== 'ceremonial';
   const chamberBase = {};
   for (const ch of ['house', 'senate']) {
-    const cs = [...legById.values()].filter(l => l.chamber === ch).flatMap(l => l.led.filter(scored).map(b => b.credit));
+    const cs = [...legById.values()].filter(l => servedIn(l) === ch).flatMap(l => l.led.filter(scored).map(b => b.credit));
     chamberBase[ch] = cs.length ? cs.reduce((a, c) => a + c, 0) / cs.length : 0.38;
   }
   for (const l of legById.values()) {
     const rec = l.led.filter(scored);
-    const base = chamberBase[l.chamber] ?? 0.38;
+    const base = chamberBase[servedIn(l)] ?? 0.38;
     l.record = { n: rec.length, credit: rec.reduce((a, b) => a + b.credit, 0),
       laws: rec.filter(b => b.result === 'law' || b.result === 'law-companion').length };
     l.rate = (l.record.credit + WEIGHTS.priorOverall * base) / (l.record.n + WEIGHTS.priorOverall);
@@ -146,6 +152,9 @@ export function buildIndex({ bills, sponsorships, legislators, power = {}, major
   return { billById, legById, years, chamberBase, expectDist: { mean, sd }, now, _tc: new Map() };
 }
 
+// The chamber a member's record was made in: someone who just changed chamber
+// is measured against the old one.
+export const servedIn = l => l.from || l.chamber;
 const chamberOf = b => /^S/i.test(b.bill_number || '') ? 'senate' : 'house';
 const expected = (rate, maj) => WEIGHTS.fit.intercept + WEIGHTS.fit.rate * rate + WEIGHTS.fit.majority * (maj ? 1 : 0);
 
@@ -168,17 +177,20 @@ const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
 
 // Which committees hear a policy area's bills, per chamber, as shares.
 // Uses the committee of referral in the bill's chamber of origin; committees
-// that no longer exist (code "x-…") are left out so shares describe today.
+// that no longer exist (code "x-…") are left out, and the latest session
+// dominates (WEIGHTS.referral), so shares describe today.
+export const referralWeight = (index, year) => WEIGHTS.referral[Math.max(0, index.years.indexOf(year))] ?? WEIGHTS.referral.at(-1);
 export function topicCommittees(index, topic, subtopic = null) {
   const key = topic + '|' + (subtopic || '');
   if (index._tc.has(key)) return index._tc.get(key);
-  const n = { house: {}, senate: {} }, tot = { house: 0, senate: 0 };
+  const n = { house: {}, senate: {} }, w = { house: {}, senate: {} }, tot = { house: 0, senate: 0 };
   for (const b of index.billById.values()) {
     if (b.topic !== topic || (subtopic && b.subtopic !== subtopic) || !b.committee || b.committee.startsWith('x-')) continue;
-    const ch = chamberOf(b); n[ch][b.committee] = (n[ch][b.committee] || 0) + 1; tot[ch]++;
+    const ch = chamberOf(b), v = referralWeight(index, b.year);
+    n[ch][b.committee] = (n[ch][b.committee] || 0) + 1; w[ch][b.committee] = (w[ch][b.committee] || 0) + v; tot[ch] += v;
   }
   const out = {};
-  for (const ch of ['house', 'senate']) out[ch] = Object.entries(n[ch]).map(([code, c]) => ({ code, share: c / tot[ch], bills: c })).sort((a, b) => b.share - a.share);
+  for (const ch of ['house', 'senate']) out[ch] = Object.entries(w[ch]).map(([code, v]) => ({ code, share: v / tot[ch], bills: n[ch][code] })).sort((a, b) => b.share - a.share);
   index._tc.set(key, out);
   return out;
 }
@@ -191,10 +203,13 @@ export function withAccess(champion, strength = 0) {
 // ── per-topic scores ─────────────────────────────────────────────────────────
 // Returns one row per legislator with any activity on the topic, sorted by
 // champion score. Every row carries the bills and a breakdown for the UI.
-export function scoreTopic(index, topic, { subtopic = null } = {}) {
+export function scoreTopic(index, topic, { subtopic = null, includeOut = false } = {}) {
   const rows = [];
-  const tc = topicCommittees(index, topic);
+  // Committees for the chosen subtopic; the whole area where it has no referrals.
+  const tcAll = topicCommittees(index, topic), tcSub = subtopic ? topicCommittees(index, topic, subtopic) : tcAll;
+  const tc = { house: tcSub.house.length ? tcSub.house : tcAll.house, senate: tcSub.senate.length ? tcSub.senate : tcAll.senate };
   for (const l of index.legById.values()) {
+    if (l.out && !includeOut) continue;                           // can't carry a bill next session; profiles still show the record
     const match = b => {
       if (b.topic === topic) return 1;
       if (b.secondary === topic) return WEIGHTS.secondaryTopic;
@@ -251,7 +266,7 @@ export function scoreTopic(index, topic, { subtopic = null } = {}) {
       quality: tRec.length >= 4 && led.length >= 3 ? 'solid' : led.length >= 1 ? 'thin' : 'minimal',
       breakdown: {
         effort: +effort.toFixed(2), ledWeight: +ledW.toFixed(2), coWeight: +coW.toFixed(2), coContribution: +coContribution.toFixed(2), focus: Math.round(focus),
-        topicRate: +topicRate.toFixed(3), overallRate: +l.rate.toFixed(3), chamberBase: +(index.chamberBase[l.chamber] || 0).toFixed(3),
+        topicRate: +topicRate.toFixed(3), overallRate: +l.rate.toFixed(3), chamberBase: +(index.chamberBase[servedIn(l)] || 0).toFixed(3),
         percentile: base, power: pw,
       },
       bills: { led, co },
@@ -274,7 +289,7 @@ export function scoreTopic(index, topic, { subtopic = null } = {}) {
 export function legislatorProfile(index, legislatorId, topicCodes) {
   const out = [];
   for (const t of topicCodes) {
-    const r = scoreTopic(index, t).find(x => x.legislator_id === legislatorId);
+    const r = scoreTopic(index, t, { includeOut: true }).find(x => x.legislator_id === legislatorId);
     if (r) out.push({ topic: t, ...r });
   }
   return out.sort((a, b) => b.champion - a.champion);

@@ -56,7 +56,7 @@ function compute() {
       enacted: rate(d), bipartisan: d.length ? bip / d.length : null, local: xs.filter(b => b.significance === 'local').length / xs.length, top };
   }).filter(Boolean);
 
-  const L = [...STATE.index.legById.values()];
+  const L = [...STATE.index.legById.values()].filter(l => !l.out);
   const coBills = new Map(); for (const s of STATE.sponsorships) if (s.role === 'cosponsor') coBills.set(s.legislator_id, (coBills.get(s.legislator_id) || 0) + 1);
   const crossShare = l => {
     const led = l.led.filter(b => b.significance !== 'ceremonial');
@@ -85,7 +85,7 @@ export function renderInsights() {
     [num(laws), 'became law'],
     [pct(c.rate(c.decided)), 'of substantive bills in completed sessions became law, counting companions'],
     [pct(cross / c.bills.length), 'were cross-filed in both chambers'],
-    [num(STATE.legislators.length), 'current members tracked'],
+    [num(STATE.legislators.length), 'members serving next session tracked'],
   ].map(([n, l]) => `<div class="kpi"><b>${n}</b><span>${l}</span></div>`).join('');
 
   const maxR = Math.max(...c.drivers.flatMap(d => d.rows.map(r => r[1] || 0)), 0.01);

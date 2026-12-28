@@ -80,7 +80,7 @@ export function gatekeepersHTML(topic, sub = null) {
       const chair = cm.chair && STATE.legById[cm.chair], rel = chair && relsFor(chair.id)[0];
       return `<div class="gate"><span class="gate-ch">${ch === 'senate' ? 'Senate' : 'House'}</span>
         <b>${esc(cm.name)}</b><span class="muted">hears ${pct(c.share)} of these bills</span>
-        ${chair ? `<span>Chair: <button class="linkish" data-open="${chair.id}">${esc(chair.name)}</button>${rel ? ` <span class="warm" style="--c:${staffColor(rel.staff)}">${esc(rel.staff.name)} knows them</span>` : ''}</span>` : ''}</div>`;
+        ${chair ? `<span>Chair: <button class="linkish" data-open="${chair.id}">${esc(chair.name)}</button>${rel ? ` <span class="warm" style="--c:${staffColor(rel.staff)}">${esc(rel.staff.name)} knows them</span>` : ''}</span>` : ''}${cm.note ? `<span class="muted">${esc(cm.note)}</span>` : ''}</div>`;
     }).join('');
   };
   const html = cell('house') + cell('senate');

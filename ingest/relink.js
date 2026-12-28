@@ -18,7 +18,7 @@ import {
 // ============================================================================
 
 const STATE = process.env.STATE || 'MD';
-const YEARS = (process.env.YEARS || '2024,2025,2026').split(',').map(s => s.trim());
+const YEARS = (process.env.YEARS || '2024,2025,2026,2027').split(',').map(s => s.trim());
 const CHUNK = 500;
 const chunk = (a, n) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 

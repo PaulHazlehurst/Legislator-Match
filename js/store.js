@@ -3,10 +3,11 @@
 import { select, selectAll } from './api.js';
 import { TOPICS as TAXONOMY } from '../shared/taxonomy.js';
 import { buildIndex } from '../shared/scoring.js';
+import { applyRoster } from '../shared/roster.js';
 
 export const STATE = {
   sessions: [], topics: [], topicByCode: {}, topicById: {}, subtopicById: {},
-  legislators: [], legById: {}, bills: [], billById: {}, sponsorships: [], sponsorsByBill: new Map(),
+  legislators: [], allLegislators: [], joining: [], swornIn: null, legById: {}, bills: [], billById: {}, sponsorships: [], sponsorsByBill: new Map(),
   index: null, hasSecondary: false, committees: [], committeeByCode: {}, people: {}, seats: {}, votes: null, mgaDate: null, classifierMix: {}, loadedAt: null,
 };
 
@@ -44,7 +45,7 @@ async function fetchRaw(onProgress) {
     select('subtopics', 'select=id,code,label,topic_id'),
     selectAll('legislators', 'select=id,name,party,chamber,district&order=name'),
     billsP,
-    selectAll('sponsorships', 'select=bill_id,legislator_id,role&order=bill_id', { onProgress: (d, t) => onProgress?.('sponsorships', d, t) }),
+    selectAll('sponsorships', 'select=bill_id,legislator_id,role&order=bill_id,legislator_id', { onProgress: (d, t) => onProgress?.('sponsorships', d, t) }),
     select('committee_memberships', 'select=legislator_id,role,committees(name)').catch(() => []),
     select('leadership_positions', 'select=legislator_id,role').catch(() => []),
   ]);
@@ -57,16 +58,16 @@ const staticJson = (f) => fetch(`data/${f}`).then(r => r.ok ? r.json() : null).c
 
 export async function loadAll({ onProgress, force = false } = {}) {
   const cached = !force && readCache();
-  const [raw, mga, votes] = await Promise.all([cached ? unpackCache(cached) : fetchRaw(onProgress), staticJson('mga.json'), staticJson('votes.json')]);
+  const [raw, mga, votes, roster] = await Promise.all([cached ? unpackCache(cached) : fetchRaw(onProgress), staticJson('mga.json'), staticJson('votes.json'), staticJson('roster.json')]);
   if (!cached) writeCache(raw);
-  normalise(raw, mga);
+  normalise(raw, mga, roster);
   STATE.votes = votes?.members || null; STATE.votesMeta = votes ? { contested: votes.contested, generated: votes.generated } : null;
   return STATE;
 }
 
 export const committeeName = (code) => STATE.committeeByCode[code]?.name || null;
 
-function normalise(raw, mga) {
+function normalise(raw, mga, roster) {
   const yearBySession = Object.fromEntries(raw.sessions.map(s => [s.id, s.year_end]));
   STATE.sessions = raw.sessions.slice().sort((a, b) => a.year_end - b.year_end);
   STATE.hasSecondary = raw.hasSecondary;
@@ -88,8 +89,13 @@ function normalise(raw, mga) {
   STATE.topicByCode = Object.fromEntries(STATE.topics.map(t => [t.code, t]));
   STATE.subtopicById = Object.fromEntries(raw.subtopics.map(s => [s.id, s.code]));
 
-  STATE.legislators = raw.legislators;
-  STATE.legById = Object.fromEntries(raw.legislators.map(l => [l.id, l]));
+  // Who serves next session: retirements, chamber moves and new chairs.
+  const now = applyRoster({ legislators: raw.legislators, mga, roster });
+  STATE.allLegislators = now.legislators;                          // everyone with a record
+  STATE.legislators = now.legislators.filter(l => !l.out);         // everyone you can still ask
+  STATE.legById = Object.fromEntries(now.legislators.map(l => [l.id, l]));
+  STATE.joining = now.joining;                                     // elected, no record yet
+  STATE.swornIn = now.effective;
 
   STATE.classifierMix = {};
   STATE.bills = raw.bills.map(b => {
@@ -111,9 +117,9 @@ function normalise(raw, mga) {
   for (const s of raw.sponsorships) { if (!STATE.sponsorsByBill.has(s.bill_id)) STATE.sponsorsByBill.set(s.bill_id, []); STATE.sponsorsByBill.get(s.bill_id).push(s); }
 
   // committees, seats and leadership from the official record
-  STATE.committees = (mga?.committees || []).filter(c => !c.former);
-  STATE.committeeByCode = Object.fromEntries((mga?.committees || []).map(c => [c.code, c]));
-  STATE.people = mga?.people || {};
+  STATE.committees = now.committees.filter(c => !c.former);
+  STATE.committeeByCode = Object.fromEntries(now.committees.map(c => [c.code, c]));
+  STATE.people = now.people;
   STATE.mgaDate = mga?.generated || null;
   const power = {};
   for (const c of STATE.committees) {
@@ -125,11 +131,11 @@ function normalise(raw, mga) {
   for (const [id, p] of Object.entries(STATE.people)) {
     const posts = p.leadership || []; if (!posts.length) continue;
     const e = power[id] ||= { seats: {} };
-    e.posts = posts; e.top = posts.some(x => !/^(deputy|assistant|chief deputy)/i.test(x));
+    e.posts = posts; e.top = posts.some(x => !/^(deputy|assistant|chief deputy|parliamentarian)|caucus/i.test(x));
   }
   STATE.seats = power;
 
-  STATE.index = buildIndex({ bills: STATE.bills, sponsorships: STATE.sponsorships, legislators: STATE.legislators, power });
+  STATE.index = buildIndex({ bills: STATE.bills, sponsorships: STATE.sponsorships, legislators: STATE.allLegislators, power });
   STATE.billById = Object.fromEntries([...STATE.index.billById.values()].map(b => [b.id, b]));
   STATE.loadedAt = new Date();
 }

@@ -39,7 +39,7 @@ function renderPlaybookCommittees() {
   if (!STATE.committees.length) { el.innerHTML = '<p class="muted">Committee data has not been built yet.</p>'; return; }
   const name = (id) => id && STATE.legById[id] ? `<button class="linkish" data-leg="${id}">${esc(STATE.legById[id].name)}</button>` : '—';
   el.innerHTML = ['house', 'senate'].map(ch => `<div><h4>${ch === 'house' ? 'House' : 'Senate'}</h4>${STATE.committees.filter(c => c.chamber === ch && c.code !== 'exn').map(c =>
-    `<div class="ci"><b>${esc(c.name)}</b><span>Chair ${name(c.chair)}, vice chair ${name(c.vice)}</span><span>${esc((c.issues || []).slice(0, 6).join(', ').toLowerCase())}${(c.issues || []).length > 6 ? ', …' : ''}</span></div>`).join('')}</div>`).join('');
+    `<div class="ci"><b>${esc(c.name)}</b><span>Chair ${name(c.chair)}, vice chair ${name(c.vice)}</span>${c.note ? `<span>${esc(c.note)}</span>` : ''}<span>${esc((c.issues || []).slice(0, 6).join(', ').toLowerCase())}${(c.issues || []).length > 6 ? ', …' : ''}</span></div>`).join('')}</div>`).join('');
   el.dataset.done = '1';
   on(el, 'click', '[data-leg]', b => openLegislator(b.dataset.leg));
 }
@@ -89,7 +89,7 @@ function buildCmd() {
   cmdItems = [
     ...[['Champions', '#/champions'], ['Bills', '#/bills'], ['Relationships', '#/relationships'], ['Insights', '#/insights'], ['Proposer', '#/proposer'], ['Directory', '#/directory'], ['Watchlist', '#/watchlist'], ['Playbook', '#/playbook']].map(([l, h]) => ({ kind: 'Page', label: l, act: () => navigate(h) })),
     ...STATE.topics.filter(t => !t.legacy).map(t => ({ kind: 'Area', label: t.label, act: () => navigate('#/champions/' + t.code) })),
-    ...STATE.legislators.map(l => ({ kind: 'Member', label: l.name, sub: `${l.party}, ${memberMeta(l)}`, act: () => openLegislator(l.id) })),
+    ...STATE.allLegislators.map(l => ({ kind: 'Member', label: l.name, sub: `${l.party}, ${memberMeta(l)}${l.out ? ', leaving office' : ''}`, act: () => openLegislator(l.id) })),
     ...STATE.bills.map(b => ({ kind: 'Bill', label: `${b.bill_number} ${b.title}`, sub: String(b.year), act: () => openBill(b.id) })),
   ];
 }
@@ -133,7 +133,7 @@ async function boot() {
     $('banner').innerHTML = 'Bills in the database still use the old classifier. An admin should run <code>ingest/sql/v2_migration.sql</code>, then the <b>reclassify-all</b> step of the Data ingest workflow. Until then, some bills sit in the wrong policy area and the new areas look empty.';
   }
   const yrs = STATE.index.years.slice().sort();
-  $('foot').innerHTML = `${num(STATE.bills.length)} bills from the ${yrs[0]}–${yrs.at(-1)} Maryland sessions and ${STATE.legislators.length} current members. Data loaded ${STATE.loadedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. <button class="linkish" data-method>How the scores work</button>`;
+  $('foot').innerHTML = `${num(STATE.bills.length)} bills from the ${yrs[0]}–${yrs.at(-1)} Maryland sessions and ${STATE.legislators.length} members with a record who serve next session. Data loaded ${STATE.loadedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. <button class="linkish" data-method>How the scores work</button>`;
   startRouter();
   window.addEventListener('relationships-changed', () => renderResults());
 }

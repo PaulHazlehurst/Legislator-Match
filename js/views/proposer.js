@@ -2,15 +2,17 @@
 //   area → odds → committees that decide it → who to ask → who has tried → AI read
 import { STATE } from '../store.js';
 import { buildSearchIndex, inferArea } from '../../shared/search.js';
-import { topicStats, topicCommittees } from '../../shared/scoring.js';
+import { topicStats, topicCommittees, referralWeight } from '../../shared/scoring.js';
 import { $, esc, pct, partyChip, memberMeta, topicLabel, subtopicLabel, resultTag, scoreBlock, stoppedAt, on, toast } from '../ui.js';
 import { relsFor, STRENGTH, staffColor } from '../relationships.js';
 import { champions, seatText } from './champions.js';
 import { openLegislator } from './legislator.js';
 import { navigate } from '../router.js';
+import { getPasscode } from '../api.js';
 
 const P = { text: '', ai: null, aiState: 'idle', topic: null, sub: null, picked: false, subPicked: false, engine: null, seq: 0, cross: null };
 const isLaw = b => b.result === 'law' || b.result === 'law-companion';
+const RULES = /^(sru|hru|exn)$/;                                   // late-filed bills pass through Rules; it isn't the policy committee
 const engine = () => P.engine ||= buildSearchIndex(STATE.bills.map(b => ({ id: b.id, title: b.title })));
 
 // ── analysis (pure: text + optional AI hints → everything the page shows) ────
@@ -43,11 +45,15 @@ export function analyse(text, { ai = null, topic = null, sub = null } = {}) {
   // committees: where the similar bills actually went, else where the area's bills go
   const tally = { house: {}, senate: {} };
   for (const s of similar.filter(x => x.bill.topic === chosen || x.bill.secondary === chosen)) for (const [ch, code] of [[s.bill.chamber, s.bill.committee], [s.bill.chamber === 'house' ? 'senate' : 'house', s.bill.oppCommittee]])
-    if (code && !code.startsWith('x-') && STATE.committeeByCode[code]) tally[ch][code] = (tally[ch][code] || 0) + s.score;
+    if (code && !code.startsWith('x-') && !RULES.test(code) && STATE.committeeByCode[code]) tally[ch][code] = (tally[ch][code] || 0) + referralWeight(STATE.index, s.bill.year) * s.score / top;
   const tc = topicCommittees(STATE.index, chosen, subtopic), tcAll = topicCommittees(STATE.index, chosen);
   const committees = ['house', 'senate'].map(ch => {
-    const best = Object.entries(tally[ch]).sort((a, b) => b[1] - a[1])[0];
-    const code = best?.[0] || tc[ch][0]?.code || tcAll[ch][0]?.code;
+    // The area's current referral pattern is the prior; a few close matches from
+    // the latest session outweigh it, older ones alone don't.
+    const prior = (tc[ch].length ? tc : tcAll)[ch].filter(c => !RULES.test(c.code)), votes = { ...tally[ch] };
+    for (const c of prior) votes[c.code] = (votes[c.code] || 0) + 3 * c.share;
+    const code = Object.entries(votes).sort((a, b) => b[1] - a[1])[0]?.[0];
+    const best = tally[ch][code] >= 0.5;
     const cm = code && STATE.committeeByCode[code]; if (!cm) return null;
     const sent = [...STATE.index.billById.values()].filter(b => b.topic === chosen && b.credit !== null && (b.chamber === ch ? b.committee : b.oppCommittee) === code && b.chamber === ch);
     return { chamber: ch, committee: cm, from: best ? 'similar' : 'area', sent: sent.length, out: sent.length ? sent.filter(b => b.stage >= 3).length / sent.length : null };
@@ -145,6 +151,7 @@ function render() {
         return `<div class="gate"><span class="gate-ch">${c.chamber === 'senate' ? 'Senate' : 'House'}</span><b>${esc(cm.name)}</b>
           <span class="muted">${c.from === 'similar' ? 'heard the similar bills' : 'hears most bills in this area'}${c.out != null && c.sent >= 8 ? `. Votes out ${pct(c.out)} of them` : ''}</span>
           ${ch ? `<span>Chair: <button class="linkish" data-open="${ch.id}">${esc(ch.name)}</button> ${warmHTML(ch.id)}</span>` : ''}
+          ${cm.note ? `<span class="muted">${esc(cm.note)}</span>` : ''}
           ${v ? `<span>Vice chair: <button class="linkish" data-open="${v.id}">${esc(v.name)}</button> ${warmHTML(v.id)}</span>` : ''}</div>`; }).join('') || '<p class="muted">No committee pattern for this yet.</p>'}</div>
       ${a.insiders.length ? `<p>Friendly seats on those committees: ${a.insiders.map(r => `<button class="linkish" data-open="${r.legislator_id}">${esc(r.name)}</button> (${r.best})`).join(', ')}.</p>` : ''}
     </section>
@@ -152,7 +159,7 @@ function render() {
     <section class="plan-sec">
       <h2>Who to ask</h2>
       ${a.team.length ? `<ol class="team">${a.team.map(teamCard).join('')}</ol>` : '<p class="muted">No one has led a bill in this area yet. Try a broader area above.</p>'}
-      ${a.tried.length ? `<p>Also carried something like this: ${a.tried.map(x => `<button class="linkish" data-open="${x.id}">${esc(STATE.legById[x.id].name)}</button> (${esc(x.bills[0].bill_number)}, ${x.bills[0].year})`).join(', ')}.</p>` : ''}
+      ${a.tried.length ? `<p>Also carried something like this: ${a.tried.map(x => `<button class="linkish" data-open="${x.id}">${esc(STATE.legById[x.id].name)}</button> (${esc(x.bills[0].bill_number)}, ${x.bills[0].year}${STATE.legById[x.id].out ? ', leaving office' : ''})`).join(', ')}.</p>` : ''}
     </section>
 
     <section class="plan-sec">
@@ -175,7 +182,7 @@ function render() {
         ${ai.risks.length ? `<div><h3>Watch for</h3><ul>${ai.risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       </div>
       <p class="fine">Written by an AI analyst from the description alone. Check it against what you know.</p>
-    </section>` : `<p class="fine plan-ai">${P.aiState === 'loading' ? 'The AI analyst is reading this for allies, opposition and framing…' : P.aiState === 'off' ? 'For allies, opposition and framing, an admin can add an AI key in Vercel (see README). Everything above comes from the legislative record.' : P.aiState === 'error' ? 'The AI analyst was unavailable just now. Everything above comes from the legislative record.' : ''}</p>`}
+    </section>` : `<p class="fine plan-ai">${P.aiState === 'loading' ? 'The AI analyst is reading this for allies, opposition and framing…' : P.aiState === 'locked' ? 'For allies, opposition and framing, enter the team passcode on the <a href="#/relationships">Relationships</a> page, then build the plan again. Everything above comes from the legislative record.' : P.aiState === 'off' ? 'For allies, opposition and framing, an admin can add an AI key in Vercel (see README). Everything above comes from the legislative record.' : P.aiState === 'error' ? 'The AI analyst was unavailable just now. Everything above comes from the legislative record.' : ''}</p>`}
 
     <section class="plan-sec">
       <h2>Who has tried this</h2>
@@ -190,10 +197,10 @@ function render() {
 async function askAI(text, seq) {
   P.aiState = 'loading';
   try {
-    const res = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    const res = await fetch('/api/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-team-passcode': getPasscode() }, body: JSON.stringify({ text }) });
     const j = await res.json().catch(() => ({}));
     if (seq !== P.seq) return;
-    if (!res.ok) { P.aiState = j.code === 'not_configured' || res.status === 404 || res.status === 501 ? 'off' : 'error'; }
+    if (!res.ok) { P.aiState = j.code === 'passcode' ? 'locked' : j.code === 'not_configured' || res.status === 404 || res.status === 501 ? 'off' : 'error'; }
     else { P.ai = j; P.aiState = 'done'; }
   } catch (_) { if (seq !== P.seq) return; P.aiState = 'off'; }
   render();

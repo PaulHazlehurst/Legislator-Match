@@ -27,9 +27,10 @@ Until step 4 is done, the Relationships page saves in each person's browser, wit
 
 ## Official General Assembly data
 
-`npm run build-data` (or the **build-data** step of the Data ingest workflow) reads mgaleg.maryland.gov and the public database and writes two files the app loads:
+`npm run build-data` (or the **build-data** step of the Data ingest workflow) reads mgaleg.maryland.gov and the public database and writes `mga.json` and `votes.json`, which the app loads along with a third file:
 
 - `data/mga.json`: the 14 standing committees with chairs, vice chairs, members and issue areas; every member's leadership posts, email and phone; and for every bill its committees of referral, hearing date, official cross-file and how far it got.
+- `data/roster.json` (edited by hand after an election): who is leaving, who changed chamber, and new chairs, each with its source. The official member list keeps showing the old members until the swearing-in. Once `build-data` runs on or after the file's `effective` date, the official list takes over and this file is ignored. Rules are in `shared/roster.js`.
 - `data/votes.json`: how often each member votes with their party, and who they vote most like, on contested roll calls only (unanimous votes are skipped).
 
 It needs no secrets. Run it when rosters change (always after an election, once new committee assignments are posted in January) and weekly during session; the `ingest` step runs it automatically.
@@ -55,7 +56,7 @@ Every bill gets a primary policy area, a subtopic, an optional secondary area, a
 | Correct policy area (holdout) | 61% | **88%** |
 | Correct as primary or secondary | — | **97%** |
 | Correct subtopic, given the right area | ~4% had one | **88%** |
-| High-confidence bills (75% of all) | — | **~95%** correct |
+| High-confidence bills (holdout) | — | **92%** correct |
 
 Run it yourself: `npm run eval`. The **Tests** workflow fails any change that drops accuracy below the floor.
 
@@ -70,7 +71,7 @@ Computed in the browser from raw bills and sponsorships (`shared/scoring.js`), s
   - A dead bill whose **cross-filed companion** became law counts as a win.
   - Passing one chamber earns partial credit.
   - Small samples are shrunk toward the chamber average; majority-party status is added at its measured weight.
-  - **Committee seats count, per policy area.** In 2026, bills became law 60% of the time when the sponsor chaired the committee of referral, 46% for vice chairs, 38% for members and 30% for non-members. A seat on the committee that hears an area's bills raises the score in proportion to its share of them.
+  - **Committee seats count, per policy area.** In 2026, bills became law 60% of the time when the sponsor chaired the committee of referral, 46% for vice chairs, 38% for members and 30% for non-members. A seat on the committee that hears an area's bills raises the score in proportion to its share of them. Shares come mostly from the latest session, because the House moved whole subjects between committees in 2026.
   - Validation: a member's 2024–25 record correlates 0.61 with their 2026 results.
 - **Champion** is the geometric mean of the two, so you need both.
 - **Best for us** is the number shown: the champion score raised by up to 25% when someone on our team knows the member (10% acquaintance, 17.5% working relationship, 25% close). It can be switched off under Filters. The weights are in `shared/scoring.js`.
@@ -100,6 +101,7 @@ Each `ingest` run:
 
 ## Security notes
 
-- The page uses the public Supabase anon key; `ingest/rls.sql` makes it read-only.
+- The page uses the public Supabase anon key; `ingest/rls.sql` makes it read-only on the legislative tables and closes everything else. A new table stays private until you add it there.
+- `/api/analyze` spends money on every call, so it asks for `TEAM_PASSCODE` whenever one is set. Without one there is only a small per-visitor limit.
 - Staff relationships are **not** readable with that key. They are served only by `/api/relationships`, which checks `TEAM_PASSCODE`.
 - The old `/api/save-bill`, `delete-bill`, `import-legiscan` and similar endpoints were removed. They were unauthenticated and committed to this repository with a stored GitHub token, and nothing used them since the move to Supabase. If `GITHUB_TOKEN` is still set in Vercel, it can be deleted.

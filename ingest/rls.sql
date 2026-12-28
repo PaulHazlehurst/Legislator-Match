@@ -1,39 +1,31 @@
 -- ============================================================================
--- READ ACCESS FOR THE WEB APP (public read, writes locked)
+-- READ ACCESS FOR THE WEB APP (public read of legislative data, writes locked)
 --
--- Your existing app reads many tables (roster, bills, sponsorships, stats,
--- coalition, feed). Maryland legislative data is public, so we allow the
--- browser's anon key to READ every table, but never write. All writes go
--- through your Vercel functions using the service-role key, which bypasses RLS.
+-- The site's anon key is public. This lets it READ the legislative tables and
+-- nothing else. All writes go through the Vercel functions and the ingest
+-- scripts, which use the service-role key and bypass RLS.
 --
--- Run once in the Supabase SQL editor, AFTER scoring.sql and allies.sql.
+-- Applied to production 2026-12-28 (migration lock_public_tables_read_only).
+-- Safe to re-run, and to run on a fresh database after the schema exists.
+-- A new table is private until you add it to `readable`.
 -- ============================================================================
-
--- 1. Enable RLS on every table (no policy = no access until we add read policies)
 do $$
-declare t text;
+declare
+  t text;
+  readable text[] := array['states','sessions','legislators','leadership_positions','committees',
+    'committee_memberships','topics','subtopics','bills','sponsorships','roll_calls','votes'];
 begin
-  for t in
-    select tablename from pg_tables where schemaname='public'
-      and tablename not in ('staff', 'staff_relationships')   -- private to the firm (v2_migration.sql)
-  loop
-    execute format('alter table public.%I enable row level security;', t);
-    -- public read policy
-    execute format('drop policy if exists anon_read on public.%I;', t);
-    execute format('create policy anon_read on public.%I for select to anon, authenticated using (true);', t);
+  for t in select tablename from pg_tables where schemaname = 'public' loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from anon, authenticated', t);
+    execute format('drop policy if exists anon_read on public.%I', t);
+    if t = any(readable) then
+      execute format('grant select on public.%I to anon, authenticated', t);
+      execute format('create policy anon_read on public.%I for select to anon, authenticated using (true)', t);
+    end if;
+  end loop;
+  -- views run as their owner and would sidestep RLS, so they stay private
+  for t in select viewname from pg_views where schemaname = 'public' loop
+    execute format('revoke all on public.%I from anon, authenticated', t);
   end loop;
 end $$;
-
--- 2. Block all writes through the public keys (belt and suspenders)
-revoke insert, update, delete on all tables in schema public from anon, authenticated;
-grant select on all tables in schema public to anon, authenticated;
--- keep the relationship web private even after the blanket grant above
-do $$ begin
-  if to_regclass('public.staff') is not null then
-    execute 'revoke all on public.staff, public.staff_relationships from anon, authenticated';
-  end if;
-end $$;
-
--- 3. Expose the derived views the scoring + coalition use
-grant select on legislator_topic_scores to anon, authenticated;
-grant select on legislator_allies       to anon, authenticated;

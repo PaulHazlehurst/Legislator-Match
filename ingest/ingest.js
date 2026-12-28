@@ -8,7 +8,7 @@ import {
 import { classifyBill, toBillColumns, loadTaxonomyIds, hasV2Columns } from './lib/classify.js';
 
 const STATE = process.env.STATE || 'MD';
-const YEARS = (process.env.YEARS || '2024,2025,2026').split(',').map(s => s.trim());
+const YEARS = (process.env.YEARS || '2024,2025,2026,2027').split(',').map(s => s.trim());
 const CHUNK = 500;          // batch upsert size
 
 const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));

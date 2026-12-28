@@ -150,7 +150,9 @@ async function buildMga() {
     const pool_ = legs.filter(l => l.chamber === m.chamber && fold(l.name).includes(fold(m.last)));
     const hit = pool_.find(l => parseInt(String(l.district).replace(/\D/g, ''), 10) === dn && fold(l.name).startsWith(fold(m.first).slice(0, 2)))
       || pool_.find(l => parseInt(String(l.district).replace(/\D/g, ''), 10) === dn)
-      || (pool_.length === 1 ? pool_[0] : null);
+      || (pool_.length === 1 ? pool_[0] : null)
+      // changed chamber: same last name, first name and district, other chamber
+      || legs.find(l => l.chamber !== m.chamber && fold(l.name).includes(fold(m.last)) && fold(l.name).startsWith(fold(m.first).slice(0, 3)) && parseInt(String(l.district).replace(/\D/g, ''), 10) === dn);
     if (hit) idBySlug.set(m.slug, hit.id); else unmatched.push(m.listed);
   }
   console.log(`  ${members.length} members, ${idBySlug.size} matched to the database${unmatched.length ? ` (unmatched: ${unmatched.join('; ')})` : ''}`);
@@ -197,7 +199,7 @@ async function buildMga() {
   const people = {};
   for (const m of members) {
     const id = idBySlug.get(m.slug); if (!id) continue;
-    people[id] = { slug: m.slug, email: m.email, phone: m.phone, leadership: m.leadership, committees: m.committees };
+    people[id] = { slug: m.slug, chamber: m.chamber, district: `${m.chamber === 'senate' ? 'SD' : 'HD'}-${String(parseInt(m.district, 10)).padStart(3, '0')}`, email: m.email, phone: m.phone, leadership: m.leadership, committees: m.committees };
   }
   const out = { generated: now.toISOString(), source: MGA, committees: [...committees, ...former.values()], people, bills };
   fs.mkdirSync(OUT, { recursive: true });

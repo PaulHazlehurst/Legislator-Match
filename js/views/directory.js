@@ -22,7 +22,15 @@ export function renderDirectory() {
       ${rels.length ? `<span class="badges">${rels.slice(0, 3).map(x => `<span class="warm" style="--c:${staffColor(x.staff)}">${esc(x.staff.name)}</span>`).join('')}</span>` : ''}
     </button></li>`;
   }).join('') || '<li class="empty">No members match.</li>';
+  $('r-new').innerHTML = STATE.joining.length ? newMembers() : '';
 }
+// Elected but not yet sworn in: no bills, so nothing to score.
+const newMembers = () => {
+  const when = new Date(STATE.swornIn + 'T12:00').toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+  return `<details class="more"><summary>${STATE.joining.length} new members take office ${when}</summary>
+    <p class="muted">They have no Maryland record here yet, so they aren't scored or recommended.</p>
+    <ul>${STATE.joining.map(m => `<li>${esc(m.name)}, ${m.party}, ${m.chamber === 'senate' ? 'Senate' : 'House'} District ${esc(m.district)}</li>`).join('')}</ul></details>`;
+};
 export function setupDirectory() {
   ['r-q', 'r-party', 'r-chamber', 'r-sort'].forEach(id => $(id).addEventListener('input', renderDirectory));
   on($('r-grid'), 'click', '[data-open]', el => openLegislator(el.dataset.open));

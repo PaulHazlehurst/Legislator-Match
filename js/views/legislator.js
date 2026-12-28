@@ -1,5 +1,5 @@
 import { STATE, committeeName } from '../store.js';
-import { scoreTopic, legislatorProfile } from '../../shared/scoring.js';
+import { scoreTopic, legislatorProfile, servedIn } from '../../shared/scoring.js';
 import { $, esc, pct, scoreBlock, partyChip, partyName, memberMeta, topicLabel, resultTag, openDrawer, on, chamberName } from '../ui.js';
 import { relsFor, STRENGTH, staffColor, REL } from '../relationships.js';
 
@@ -11,7 +11,7 @@ export function openLegislator(id, topic = null) {
   const topics = STATE.topics.map(t => t.code);
   const profile = legislatorProfile(STATE.index, id, topics);
   topic = topic || profile[0]?.topic || null;
-  const r = topic ? scoreTopic(STATE.index, topic).find(x => x.legislator_id === id) : null;
+  const r = topic ? scoreTopic(STATE.index, topic, { includeOut: true }).find(x => x.legislator_id === id) : null;
   const L = STATE.index.legById.get(id);
   const rels = relsFor(id);
   const power = L.power || {}, person = STATE.people[id];
@@ -23,10 +23,12 @@ export function openLegislator(id, topic = null) {
     <header class="d-head">
       <h2 id="drawer-title">${esc(l.name)}</h2>
       <p class="meta">${partyChip(l.party)} ${esc(partyName(l.party))}, ${esc(memberMeta(l))}</p>
+      ${l.out ? `<p class="status lock"><b>Not serving next session.</b> ${esc(l.out)}. Their record is kept for reference, and they are left out of every recommendation.</p>` : ''}
+      ${l.from ? `<p class="status">Elected to the ${esc(chamberName(l.chamber))}. The record below is from the ${esc(chamberName(l.from))}.</p>` : ''}
       <p class="badges">${badges.map(b => `<span class="badge badge-power">${esc(b)}</span>`).join('')}</p>
       ${memberOf.length ? `<p class="d-record">Sits on ${memberOf.map(esc).join(' and ')}.</p>` : ''}
       ${person ? `<p class="contact">${person.email ? `<a class="btn btn-quiet" href="mailto:${esc(person.email)}">Email</a>` : ''}${person.phone ? `<a class="btn btn-quiet" href="tel:${esc(person.phone)}">${esc(person.phone)}</a>` : ''}<a class="btn btn-quiet" href="https://mgaleg.maryland.gov/mgawebsite/Members/Details/${esc(person.slug)}" target="_blank" rel="noopener">Official page</a></p>` : ''}
-      <p class="d-record">Across all areas: led <b>${L.record.n}</b> bills in completed sessions, <b>${L.record.laws}</b> became law. Expected passage rate ${pct(L.expect)} (chamber average ${pct(STATE.index.chamberBase[l.chamber])}).</p>
+      <p class="d-record">Across all areas: led <b>${L.record.n}</b> bills in completed sessions, <b>${L.record.laws}</b> became law. Expected passage rate ${pct(L.expect)} (chamber average ${pct(STATE.index.chamberBase[servedIn(l)])}).</p>
     </header>
 
     <section class="d-sec">

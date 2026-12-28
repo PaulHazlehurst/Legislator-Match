@@ -32,7 +32,7 @@ on:
       years:
         description: 'Years (comma-separated)'
         required: false
-        default: '2024,2025,2026'
+        default: '2024,2025,2026,2027'
 
 permissions:
   contents: write      # build-data commits the refreshed data/*.json
@@ -53,7 +53,7 @@ jobs:
       GEMINI_MODEL:         ${{ secrets.GEMINI_MODEL }}
       OPENSTATES_API_KEY:   ${{ secrets.OPENSTATES_API_KEY }}
       STATE: MD
-      YEARS: ${{ inputs.years || '2024,2025,2026' }}
+      YEARS: ${{ inputs.years || '2024,2025,2026,2027' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

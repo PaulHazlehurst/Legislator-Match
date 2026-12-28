@@ -51,3 +51,16 @@ test('bill-topic: rejects codes outside the taxonomy', async () => {
   }
   globalThis.fetch = orig;
 });
+
+test('analyze: needs the passcode when one is set, and limits repeat callers', async () => {
+  Object.assign(process.env, { TEAM_PASSCODE: 'open sesame', ANTHROPIC_API_KEY: 'k' });
+  const { default: handler, overLimit } = await import('../api/analyze.js');
+  let res = mockRes(); await handler(req('POST', null, { text: 'cap insulin costs' }), res);
+  assert.equal(res.code, 401); assert.equal(res.body.code, 'passcode');
+  res = mockRes(); await handler(req('POST', 'open sesame', { text: 'x' }), res); assert.equal(res.code, 400);
+  delete process.env.ANTHROPIC_API_KEY;
+  const from = (ip) => ({ headers: { 'x-forwarded-for': ip } });
+  for (let i = 0; i < 20; i++) assert.equal(overLimit(from('9.9.9.9'), 1000), false);
+  assert.equal(overLimit(from('9.9.9.9'), 1000), true); assert.equal(overLimit(from('8.8.8.8'), 1000), false);
+  assert.equal(overLimit(from('9.9.9.9'), 1000 + 11 * 60e3), false);
+});

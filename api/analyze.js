@@ -10,6 +10,7 @@
 //   ANTHROPIC_API_KEY   preferred (optional ANTHROPIC_MODEL)
 //   GEMINI_API_KEY      fallback  (optional GEMINI_MODEL)
 import Anthropic from '@anthropic-ai/sdk';
+import { checkPasscode } from './_lib/team.js';
 import { TOPICS, TOPIC_CODES, SUBTOPIC_CODES } from '../shared/taxonomy.js';
 
 const CLAUDE_MODEL = process.env.ANTHROPIC_MODEL || 'claude-opus-5-5';
@@ -88,12 +89,27 @@ async function askGemini(text) {
   return JSON.parse((j.candidates?.[0]?.content?.parts?.[0]?.text || '{}').replace(/^```json\s*|\s*```$/g, ''));
 }
 
+// 20 calls per visitor per 10 minutes. In memory, so per server instance: it
+// slows abuse down but is not a substitute for the passcode.
+const WINDOW = 10 * 60e3, MAX_CALLS = 20, calls = new Map();
+export function overLimit(req, now = Date.now()) {
+  const ip = String(req.headers?.['x-forwarded-for'] || 'unknown').split(',')[0].trim();
+  if (calls.size > 5000) for (const [k, v] of calls) if (now - v.at(-1) > WINDOW) calls.delete(k);
+  const recent = (calls.get(ip) || []).filter(t => now - t < WINDOW);
+  if (recent.length >= MAX_CALLS) { calls.set(ip, recent); return true; }
+  calls.set(ip, [...recent, now]); return false;
+}
+
 export default async function handler(req, res) {
   const provider = process.env.ANTHROPIC_API_KEY ? 'claude' : process.env.GEMINI_API_KEY ? 'gemini' : null;
   if (req.method === 'GET') return res.status(200).json({ ok: true, provider });
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = {}; } }
+  // Every call costs money, so once a team passcode exists it is required here
+  // too. Without one, a small per-visitor limit is the only brake.
+  if (process.env.TEAM_PASSCODE && !checkPasscode(req)) return res.status(401).json({ error: 'Enter the team passcode to use the AI analyst.', code: 'passcode' });
+  if (overLimit(req)) return res.status(429).json({ error: 'Too many requests. Try again in a few minutes.' });
   const text = String(body?.text || '').trim().slice(0, 12000);
   if (text.length < 6) return res.status(400).json({ error: 'Describe the bill idea first.' });
   if (!provider) return res.status(503).json({ error: 'No AI key is configured (ANTHROPIC_API_KEY or GEMINI_API_KEY).', code: 'not_configured' });
@@ -103,6 +119,6 @@ export default async function handler(req, res) {
   } catch (e) {
     if (e instanceof Anthropic.RateLimitError) return res.status(429).json({ error: 'The AI analyst is busy. Try again in a minute.' });
     if (e instanceof Anthropic.AuthenticationError) return res.status(503).json({ error: 'The AI key was rejected.', code: 'not_configured' });
-    return res.status(502).json({ error: 'AI analysis failed: ' + (e.message || 'unknown error') });
+    console.error('analyze:', e); return res.status(502).json({ error: 'AI analysis failed. Try again in a minute.' });
   }
 }
