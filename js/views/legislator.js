@@ -1,6 +1,6 @@
 import { STATE, committeeName } from '../store.js';
 import { scoreTopic, legislatorProfile, servedIn } from '../../shared/scoring.js';
-import { $, esc, pct, scoreBlock, partyChip, partyName, memberMeta, topicLabel, resultTag, openDrawer, on, chamberName } from '../ui.js';
+import { $, esc, pct, scoreBars, scoreWord, partyChip, partyName, memberMeta, topicLabel, resultTag, openDrawer, on, chamberName } from '../ui.js';
 import { relsFor, STRENGTH, staffColor, REL } from '../relationships.js';
 
 let current = null;
@@ -57,7 +57,7 @@ function scoreSection(r, l, topic) {
   return `<section class="d-sec">
     <h3>${esc(topicLabel(topic))}</h3>
     <div class="explain">
-      ${scoreBlock(r.champion, r.willingness, r.effectiveness)}
+      <div class="score"><span class="big-n">${r.champion}</span><span>${scoreWord(r.champion)}</span>${scoreBars(r.willingness, r.effectiveness)}</div>
       <dl>
         <dt class="k-w">Carries it: ${r.willingness}</dt>
         <dd>Led ${r.bills_led} bill${r.bills_led === 1 ? '' : 's'} here and co-sponsored ${r.bills_cosponsored}. Leading a bill is what counts; co-signing adds only a little${b.focus >= 3 ? '. This area is a large share of what they carry' : ''}.</dd>

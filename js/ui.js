@@ -8,6 +8,8 @@ export const num = (v) => (v ?? 0).toLocaleString('en-US');
 export const chamberName = (c) => c === 'senate' ? 'Senate' : 'House';
 export const partyName = (p) => p === 'D' ? 'Democrat' : p === 'R' ? 'Republican' : 'Independent';
 export const lastName = (n) => String(n || '').trim().split(/\s+/).slice(-1)[0];
+// A policy area's name as it reads mid-sentence: "housing & community development".
+export const inSentence = s => s.replace(/\b(?!Medicaid)[A-Z](?=[a-z]+\b)/g, c => c.toLowerCase());
 export const topicLabel = (code) => STATE.topicByCode[code]?.label || code || 'Unclassified';
 export function subtopicLabel(topic, sub) {
   return STATE.topicByCode[topic]?.subtopics.find(s => s.code === sub)?.label || null;
@@ -36,30 +38,10 @@ export function resultTag(b) {
   return `<span class="tag tag-${cls}"${tip ? ` title="${esc(tip)}"` : ''}>${label}</span>`;
 }
 
-// The champion dial: outer arc = Willingness, inner arc = Effectiveness,
-// centre = Champion score. Arcs start at 12 o'clock and run clockwise.
-export function dial(w, e, c, { size = 64, label = true } = {}) {
-  const R1 = 27, R2 = 20, C1 = 2 * Math.PI * R1, C2 = 2 * Math.PI * R2;
-  const arc = (r, circ, v, cls) => `<circle class="dial-track" cx="32" cy="32" r="${r}"/><circle class="${cls}" cx="32" cy="32" r="${r}" stroke-dasharray="${(circ * v / 100).toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 32 32)"/>`;
-  return `<figure class="dial" style="--size:${size}px" aria-label="Champion ${c}: willingness ${w}, effectiveness ${e}">
-    <svg viewBox="0 0 64 64" width="${size}" height="${size}" aria-hidden="true">
-      ${arc(R1, C1, w, 'dial-w')}${arc(R2, C2, e, 'dial-e')}
-      <text x="32" y="33" class="dial-n">${c}</text>
-    </svg>
-    ${label ? `<figcaption><span class="k-w">W ${w}</span><span class="k-e">E ${e}</span></figcaption>` : ''}
-  </figure>`;
-}
-
-// The everyday score: one number, one plain word, two small bars.
+// The score, everywhere it appears: one number and the two bars behind it.
 const WORDS = [[85, 'Top pick'], [70, 'Strong'], [55, 'Solid'], [40, 'Possible'], [0, 'Long shot']];
 export const scoreWord = (n) => WORDS.find(([min]) => n >= min)[1];
-export function scoreBlock(n, w, e, { note = '' } = {}) {
-  return `<div class="score" title="Carries it: ${w} of 100. Passes it: ${e} of 100.${note ? ' ' + note : ''}">
-    <span class="score-top"><b class="score-n">${n}</b><span class="score-w">${scoreWord(n)}</span></span>
-    <span class="score-bar"><i>Carries it</i>${bar(w, 'w')}</span>
-    <span class="score-bar"><i>Passes it</i>${bar(e, 'e')}</span>
-  </div>`;
-}
+export const scoreBars = (w, e) => `<div class="bars">${[['Carries it', w, 'w'], ['Passes it', e, 'e']].map(([l, v, c]) => `<div class="barline"><span>${l}</span>${bar(v, c)}<b>${v}</b></div>`).join('')}</div>`;
 
 // How far a bill got, from the official record (stage 1–7).
 const STEPS = [[1, 'Filed'], [2, 'Hearing'], [3, 'Out of committee'], [4, 'Passed first chamber'], [6, 'Passed both'], [7, 'Law']];

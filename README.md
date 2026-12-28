@@ -74,7 +74,7 @@ Computed in the browser from raw bills and sponsorships (`shared/scoring.js`), s
   - **Committee seats count, per policy area.** In 2026, bills became law 60% of the time when the sponsor chaired the committee of referral, 46% for vice chairs, 38% for members and 30% for non-members. A seat on the committee that hears an area's bills raises the score in proportion to its share of them. Shares come mostly from the latest session, because the House moved whole subjects between committees in 2026.
   - Validation: a member's 2024–25 record correlates 0.61 with their 2026 results.
 - **Champion** is the geometric mean of the two, so you need both.
-- **Best for us** is the number shown: the champion score raised by up to 25% when someone on our team knows the member (10% acquaintance, 17.5% working relationship, 25% close). It can be switched off under Filters. The weights are in `shared/scoring.js`.
+- **Best for us** is the number shown: the champion score raised by up to 25% when someone on our team knows the member (10% acquaintance, 17.5% working relationship, 25% close). It can be switched off under More filters. The weights are in `shared/scoring.js`.
 
 ## Layout
 

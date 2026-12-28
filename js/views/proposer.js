@@ -3,14 +3,15 @@
 import { STATE } from '../store.js';
 import { buildSearchIndex, inferArea } from '../../shared/search.js';
 import { topicStats, topicCommittees, referralWeight } from '../../shared/scoring.js';
-import { $, esc, pct, partyChip, memberMeta, topicLabel, subtopicLabel, resultTag, scoreBlock, stoppedAt, on, toast } from '../ui.js';
+import { $, esc, pct, topicLabel, subtopicLabel, inSentence, stoppedAt, on, toast } from '../ui.js';
 import { relsFor, STRENGTH, staffColor } from '../relationships.js';
-import { champions, seatText } from './champions.js';
+import { champions, personRow } from './champions.js';
+import { billTable } from './bills.js';
 import { openLegislator } from './legislator.js';
 import { navigate } from '../router.js';
 import { getPasscode } from '../api.js';
 
-const P = { text: '', ai: null, aiState: 'idle', topic: null, sub: null, picked: false, subPicked: false, engine: null, seq: 0, cross: null };
+const P = { text: '', ai: null, aiState: 'idle', topic: null, sub: null, picked: false, subPicked: false, editing: true, refiling: false, allTried: false, engine: null, seq: 0, cross: null };
 const isLaw = b => b.result === 'law' || b.result === 'law-companion';
 const RULES = /^(sru|hru|exn)$/;                                   // late-filed bills pass through Rules; it isn't the policy committee
 const engine = () => P.engine ||= buildSearchIndex(STATE.bills.map(b => ({ id: b.id, title: b.title })));
@@ -93,87 +94,80 @@ function crossRates() {
 // ── rendering ────────────────────────────────────────────────────────────────
 const warmHTML = (id) => relsFor(id).slice(0, 3).map(x => `<span class="warm" style="--c:${staffColor(x.staff)}" title="${esc(STRENGTH[x.strength])}">${esc(x.staff.name)}</span>`).join('');
 
-function teamCard(t) {
-  const id = t.r?.legislator_id || t.id, l = STATE.legById[id]; if (!l) return '';
-  const warm = warmHTML(id), contact = STATE.people[id];
-  const st = t.r && seatText(t.r);
-  return `<li class="tcard">
-    <span class="tc-role">${esc(t.role)}</span>
-    <button class="who" data-open="${id}"><span class="nm">${esc(l.name)}</span><span class="meta">${partyChip(l.party)} ${esc(memberMeta(l))}</span></button>
-    <p class="tc-why">${esc(t.why)}.${st && !/Gatekeeper/.test(t.role) ? ` ${esc(st.label)}.` : ''}</p>
-    ${t.r ? scoreBlock(t.r.best, t.r.willingness, t.r.effectiveness) : ''}
-    <p class="tc-warm">${warm ? `<span class="warm-lead">Ask through</span>${warm}` : `<span class="muted">No one on our team knows them yet.</span> <a href="#/relationships/add/${id}">Record a relationship</a>`}</p>
-    ${contact?.email ? `<p class="tc-contact"><a href="mailto:${esc(contact.email)}">Email</a>${contact.phone ? `<a href="tel:${esc(contact.phone)}">${esc(contact.phone)}</a>` : ''}</p>` : ''}
-  </li>`;
-}
+const reachHTML = (id) => { const c = STATE.people[id];
+  return `<div class="reach">${c?.email ? `<a href="mailto:${esc(c.email)}">Email</a>` : ''}${c?.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ''}${relsFor(id).length ? '' : `<a href="#/relationships/add/${id}">Add who knows them</a>`}</div>`; };
+const areaName = code => inSentence(topicLabel(code));
 
 function render() {
   const a = analyse(P.text, { ai: P.ai, topic: P.picked ? P.topic : null, sub: P.subPicked ? (P.sub || '') : null });
   const cr = crossRates();
+  $('h-prop').textContent = P.text; $('h-prop').classList.toggle('long', P.text.length > 70);
+  $('p-form').hidden = !P.editing;
+  const edit = `<button class="chip" data-act="edit" aria-expanded="${P.editing}">Change the idea</button>`;
   if (!a.topic) {
+    $('p-hero').innerHTML = `<div class="chips">${edit}</div>`;
     $('p-out').innerHTML = `<p class="empty"><b>Nothing in three sessions looks like this yet.</b><br>Add a few specifics: what would change, and for whom. ${P.aiState === 'loading' ? 'The AI analyst is still reading it…' : ''}</p>`;
     return;
   }
   P.topic = a.topic; P.sub = a.subtopic;
-  const t = STATE.topicByCode[a.topic];
+  const t = STATE.topicByCode[a.topic], area = esc(areaName(a.topic));
   const odds = a.decided >= 4 ? a.laws / a.decided : null;
   const stops = {};
   a.similar.forEach(s => { const w = stoppedAt(s.bill); if (w) stops[w] = (stops[w] || 0) + 1; });
   const topStop = Object.entries(stops).sort((x, y) => y[1] - x[1])[0];
-  const lead = a.team[0], cross = a.team.find(x => /^Cross-file/.test(x.role)), chair = a.team.find(x => /^Gatekeeper/.test(x.role)), aisle = a.team.find(x => x.role === 'Across the aisle');
-  const nm = x => esc(STATE.legById[x.r?.legislator_id || x.id]?.name || '');
-  const ai = P.ai;
+  const asks = a.team.filter(x => !/^Gatekeeper/.test(x.role));
+  const lead = asks.find(x => x.role === 'Lead sponsor'), cross = asks.find(x => /^Cross-file/.test(x.role)), aisle = asks.find(x => x.role === 'Across the aisle');
+  // the chair to brief: of the committee in the lead sponsor's own chamber
+  const chairs = a.committees.filter(c => c.committee.chair).sort((x, y) => (y.chamber === lead?.r.chamber) - (x.chamber === lead?.r.chamber)).map(c => c.committee.chair);
+  const isChair = x => chairs.includes(x?.r.legislator_id);
+  const nm = id => esc(STATE.legById[id]?.name || '');
+  const ai = P.ai, tried = a.similar.slice(0, P.allTried ? 99 : 6);
+  const sponsor = b => { const sp = (STATE.sponsorsByBill.get(b.id) || []).find(x => x.role !== 'cosponsor'), l = sp && STATE.legById[sp.legislator_id]; return l ? esc(l.name) + (l.out ? ' (leaving office)' : '') : ''; };
+  const subLabel = a.subtopic && subtopicLabel(a.topic, a.subtopic);
+
+  $('p-hero').innerHTML = `
+    <div class="chips">${edit}<button class="chip" data-act="refile" aria-expanded="${P.refiling}">Filed under ${esc(topicLabel(a.topic))}${subLabel ? `: ${esc(subLabel)}` : ''}</button></div>
+    ${P.refiling ? `<div class="refile">
+      <p>Policy area</p><div class="chips">${a.areas.map(x => `<button class="chip ${x.topic === a.topic ? 'on' : ''}" data-area="${x.topic}" aria-pressed="${x.topic === a.topic}">${esc(topicLabel(x.topic))}</button>`).join('')}</div>
+      ${t.subtopics.length ? `<p>More precisely</p><div class="chips"><button class="chip ${!a.subtopic ? 'on' : ''}" data-sub="" aria-pressed="${!a.subtopic}">Any</button>${t.subtopics.map(s => `<button class="chip ${s.code === a.subtopic ? 'on' : ''}" data-sub="${s.code}" aria-pressed="${s.code === a.subtopic}">${esc(s.label)}</button>`).join('')}</div>` : ''}
+      <a href="#/champions">See all policy areas</a></div>` : ''}
+    <div class="odds">
+      ${odds != null ? `<div class="odd"><b>${pct(odds)}</b><span>of similar bills became law, ${a.laws} of ${a.decided}</span></div>` : ''}
+      <div class="odd"><b>${pct(a.area.rate)}</b><span>of all ${area} bills became law${odds == null ? '. Too few similar bills to say more' : ''}</span></div>
+      <div class="odd"><b>${pct(cr.yes)}</b><span>of bills filed in both chambers became law, against ${pct(cr.no)} filed in one</span></div>
+    </div>`;
 
   $('p-out').innerHTML = `
   <article class="plan">
-    <section class="plan-sec">
-      <h2>What this is</h2>
-      ${ai?.summary ? `<p class="summary">${esc(ai.summary)}</p>` : ''}
-      <p class="areas-pick"><span class="muted">Policy area:</span> ${a.areas.map(x => `<button class="chip ${x.topic === a.topic ? 'on' : ''}" data-area="${x.topic}" aria-pressed="${x.topic === a.topic}">${esc(topicLabel(x.topic))}</button>`).join('')}
-        <a class="mini-link" href="#/champions">Other…</a></p>
-      ${t.subtopics.length ? `<p class="areas-pick"><span class="muted">More precisely:</span> <button class="chip ${!a.subtopic ? 'on' : ''}" data-sub="">Any</button>${t.subtopics.map(s => `<button class="chip ${s.code === a.subtopic ? 'on' : ''}" data-sub="${s.code}">${esc(s.label)}</button>`).join('')}</p>` : ''}
-    </section>
-
-    <section class="plan-sec">
-      <h2>The odds</h2>
-      <div class="odds">
-        <div class="odd"><b>${odds != null ? pct(odds) : pct(a.area.rate)}</b><span>${odds != null ? `of similar bills became law (${a.laws} of ${a.decided})` : `of ${esc(topicLabel(a.topic).toLowerCase())} bills become law. Too few similar bills to say more`}</span></div>
-        ${odds != null ? `<div class="odd"><b>${pct(a.area.rate)}</b><span>is the average for ${esc(topicLabel(a.topic).toLowerCase())}</span></div>` : ''}
-        <div class="odd"><b>${pct(cr.yes)}</b><span>of cross-filed bills become law, against ${pct(cr.no)} filed in one chamber. Cross-file this</span></div>
-      </div>
-      ${topStop ? `<p>Where similar bills stopped most often: <b>${esc(topStop[0].toLowerCase())}</b> (${topStop[1]} of ${a.similar.length}).</p>` : ''}
-      ${a.repeats.length ? `<p>Expect more than one session: ${a.repeats.slice(0, 2).map(r => `“${esc(r.title.slice(0, 80))}” was filed in ${r.years.join(', ')}${r.passed ? ' before it passed' : ' and has not passed yet'}`).join('; ')}.</p>` : ''}
-    </section>
-
-    <section class="plan-sec">
-      <h2>Who decides</h2>
-      <div class="gates">${a.committees.map(c => { const cm = c.committee, ch = cm.chair && STATE.legById[cm.chair], v = cm.vice && STATE.legById[cm.vice];
-        return `<div class="gate"><span class="gate-ch">${c.chamber === 'senate' ? 'Senate' : 'House'}</span><b>${esc(cm.name)}</b>
-          <span class="muted">${c.from === 'similar' ? 'heard the similar bills' : 'hears most bills in this area'}${c.out != null && c.sent >= 8 ? `. Votes out ${pct(c.out)} of them` : ''}</span>
-          ${ch ? `<span>Chair: <button class="linkish" data-open="${ch.id}">${esc(ch.name)}</button> ${warmHTML(ch.id)}</span>` : ''}
-          ${cm.note ? `<span class="muted">${esc(cm.note)}</span>` : ''}
-          ${v ? `<span>Vice chair: <button class="linkish" data-open="${v.id}">${esc(v.name)}</button> ${warmHTML(v.id)}</span>` : ''}</div>`; }).join('') || '<p class="muted">No committee pattern for this yet.</p>'}</div>
-      ${a.insiders.length ? `<p>Friendly seats on those committees: ${a.insiders.map(r => `<button class="linkish" data-open="${r.legislator_id}">${esc(r.name)}</button> (${r.best})`).join(', ')}.</p>` : ''}
-    </section>
-
-    <section class="plan-sec">
+    ${ai?.summary ? `<p class="summary">${esc(ai.summary)}</p>` : ''}
+    <section>
       <h2>Who to ask</h2>
-      ${a.team.length ? `<ol class="team">${a.team.map(teamCard).join('')}</ol>` : '<p class="muted">No one has led a bill in this area yet. Try a broader area above.</p>'}
-      ${a.tried.length ? `<p>Also carried something like this: ${a.tried.map(x => `<button class="linkish" data-open="${x.id}">${esc(STATE.legById[x.id].name)}</button> (${esc(x.bills[0].bill_number)}, ${x.bills[0].year}${STATE.legById[x.id].out ? ', leaving office' : ''})`).join(', ')}.</p>` : ''}
+      ${asks.length ? `<ol class="people" style="margin-top:14px">${asks.map(x => personRow(x.r, { role: x.role, why: x.why, reach: reachHTML(x.r.legislator_id) })).join('')}</ol>` : '<p class="muted">No one has led a bill in this area yet. Try a broader area above.</p>'}
+      ${a.insiders.length ? `<p style="margin-top:16px">Also on the deciding committees: ${a.insiders.map(r => `<button class="linkish" data-open="${r.legislator_id}">${esc(r.name)}</button> (${r.best})`).join(', ')}.</p>` : ''}
     </section>
 
-    <section class="plan-sec">
-      <h2>The sequence</h2>
+    <section>
+      <h2>Who decides</h2>
+      <div class="gates">${a.committees.map(c => { const cm = c.committee, ch = cm.chair && STATE.legById[cm.chair], v = cm.vice && STATE.legById[cm.vice], warm = ch && warmHTML(ch.id);
+        return `<div class="gate"><h3>${esc(cm.name)} <span>(${c.chamber === 'senate' ? 'Senate' : 'House'})</span></h3>
+          <p>${c.out != null && c.sent >= 8 ? `Votes out ${pct(c.out)} of the ${area} bills it hears first.` : c.from === 'similar' ? 'Heard the similar bills.' : 'Hears most bills in this area.'}</p>
+          <p>${ch ? `Chair: <button class="linkish" data-open="${ch.id}">${esc(ch.name)}</button>` : 'Chair: open'}${v ? `. Vice chair: <button class="linkish" data-open="${v.id}">${esc(v.name)}</button>` : ''}.</p>
+          ${warm ? `<p class="known">Ask the chair through ${warm}</p>` : ''}
+          ${cm.note ? `<p class="alert">${esc(cm.note)}</p>` : ''}</div>`; }).join('') || '<p class="muted">No committee pattern for this yet.</p>'}</div>
+    </section>
+
+    <section>
+      <h2>What to do, in order</h2>
       <ol class="steps">
-        ${lead ? `<li>Ask <b>${nm(lead)}</b> to lead it.</li>` : ''}
-        ${cross ? `<li>Line up <b>${nm(cross)}</b> to file the companion in the other chamber on the same day.</li>` : '<li>Find a sponsor in the other chamber and cross-file on the same day.</li>'}
-        ${chair ? `<li>Brief <b>${nm(chair)}</b> before the hearing is scheduled. Nothing moves without the chair.</li>` : ''}
-        ${aisle ? `<li>Bring <b>${nm(aisle)}</b> on as a co-sponsor before the bill becomes contested.</li>` : '<li>Add a minority-party co-sponsor before the bill becomes contested.</li>'}
+        ${lead ? `<li>Ask <b>${nm(lead.r.legislator_id)}</b> to lead it.</li>` : ''}
+        ${cross ? `<li>Line up <b>${nm(cross.r.legislator_id)}</b> to file the companion in the other chamber on the same day.</li>` : '<li>Find a sponsor in the other chamber and cross-file on the same day.</li>'}
+        ${chairs.filter(id => id !== lead?.r.legislator_id && id !== cross?.r.legislator_id).map(id => `<b>${nm(id)}</b>`).join(' and ').replace(/^(.+)$/, '<li>Brief $1 before the hearings are scheduled. Nothing moves without the chair.</li>')}
+        ${aisle ? `<li>Bring <b>${nm(aisle.r.legislator_id)}</b> on as a co-sponsor before the bill becomes contested.</li>` : '<li>Add a minority-party co-sponsor before the bill becomes contested.</li>'}
         <li>${ai?.fiscal ? esc(ai.fiscal) : 'Get ahead of the fiscal note: cost is the quiet killer in committee.'}</li>
       </ol>
     </section>
 
-    ${ai ? `<section class="plan-sec">
+    ${ai ? `<section>
       <h2>The politics</h2>
       ${ai.framing ? `<p>${esc(ai.framing)}</p>` : ''}
       <div class="sides">
@@ -182,15 +176,18 @@ function render() {
         ${ai.risks.length ? `<div><h3>Watch for</h3><ul>${ai.risks.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : ''}
       </div>
       <p class="fine">Written by an AI analyst from the description alone. Check it against what you know.</p>
-    </section>` : `<p class="fine plan-ai">${P.aiState === 'loading' ? 'The AI analyst is reading this for allies, opposition and framing…' : P.aiState === 'locked' ? 'For allies, opposition and framing, enter the team passcode on the <a href="#/relationships">Relationships</a> page, then build the plan again. Everything above comes from the legislative record.' : P.aiState === 'off' ? 'For allies, opposition and framing, an admin can add an AI key in Vercel (see README). Everything above comes from the legislative record.' : P.aiState === 'error' ? 'The AI analyst was unavailable just now. Everything above comes from the legislative record.' : ''}</p>`}
+    </section>` : ''}
 
-    <section class="plan-sec">
-      <h2>Who has tried this</h2>
-      ${a.similar.length ? `<ul class="bill-list">${a.similar.slice(0, 10).map(s => { const b = s.bill, sp = (STATE.sponsorsByBill.get(b.id) || []).find(x => x.role !== 'cosponsor'), l = sp && STATE.legById[sp.legislator_id];
-        return `<li class="bill-row"><button class="bill-line" data-bill="${b.id}"><span class="bn">${esc(b.bill_number)}</span><span class="bt">${esc(b.title)}</span><span class="by">${b.year}${l ? `, ${esc(l.name)}` : ''}${stoppedAt(b) ? `. ${esc(stoppedAt(b))}` : ''}</span>${resultTag(b)}</button></li>`; }).join('')}</ul>` : '<p class="muted">No similar bills in the last three sessions. That can be an opening, or a sign the idea needs a different vehicle.</p>'}
+    <section>
+      <h2>Who has tried</h2>
+      ${a.similar.length ? `<p class="muted" style="margin:4px 0 18px">${tried.length < a.similar.length ? `${tried.length} of the ${a.similar.length} closest bills.` : `The ${a.similar.length} closest bill${a.similar.length === 1 ? '' : 's'}.`}${topStop ? ` Similar bills most often stopped here: ${esc(topStop[0].toLowerCase())} (${topStop[1]} of ${a.similar.length}).` : ''}</p>
+      ${billTable(tried.map(s => s.bill), { heading: 'Title, sponsor and where it stopped', sub: b => [sponsor(b), esc(stoppedAt(b))].filter(Boolean).join('. ') })}
+      ${tried.length < a.similar.length ? `<button class="btn btn-quiet more" data-act="tried">Show all ${a.similar.length}</button>` : ''}
+      ${a.repeats.length ? `<p style="margin-top:18px">Expect more than one session: ${a.repeats.slice(0, 2).map(r => `“${esc(r.title.slice(0, 80))}” was filed in ${r.years.join(', ')}${r.passed ? ' before it passed' : ' and has not passed yet'}`).join('; ')}.</p>` : ''}` : '<p class="muted">No similar bills in the last three sessions. That can be an opening, or a sign the idea needs a different vehicle.</p>'}
     </section>
 
-    <p class="plan-actions"><button class="btn" data-act="print">Print or save as PDF</button> <button class="btn btn-quiet" data-act="link">Copy link to this plan</button></p>
+    ${ai ? '' : `<p class="fine plan-ai">${P.aiState === 'loading' ? 'The AI analyst is reading this for allies, opposition and framing…' : P.aiState === 'locked' ? 'For allies, opposition and framing, enter the team passcode on the <a href="#/relationships">Relationships</a> page, then build the plan again. Everything above comes from the legislative record.' : P.aiState === 'off' ? 'For allies, opposition and framing, an admin can add an AI key in Vercel (see README). Everything above comes from the legislative record.' : P.aiState === 'error' ? 'The AI analyst was unavailable just now. Everything above comes from the legislative record.' : ''}</p>`}
+    <p class="plan-actions"><button class="btn" data-act="print">Print or save as PDF</button><button class="btn btn-quiet" data-act="link">Copy link to this plan</button></p>
   </article>`;
 }
 
@@ -206,12 +203,18 @@ async function askAI(text, seq) {
   render();
 }
 
+function blank() {
+  Object.assign(P, { text: '', editing: true, seq: P.seq + 1 });
+  $('h-prop').textContent = 'What do you want to pass?'; $('h-prop').classList.remove('long');
+  $('p-form').hidden = false; $('p-hero').innerHTML = ''; $('p-out').innerHTML = '';
+}
+
 export function runIdea(text) {
   text = String(text || '').trim();
   $('p-text').value = text;
-  if (text.length < 4) { $('p-out').innerHTML = ''; return; }
+  if (text.length < 4) { blank(); return; }
   if (text === P.text && $('p-out').innerHTML) return;
-  Object.assign(P, { text, ai: null, topic: null, sub: null, picked: false, subPicked: false, seq: P.seq + 1 });
+  Object.assign(P, { text, ai: null, topic: null, sub: null, picked: false, subPicked: false, editing: false, refiling: false, allTried: false, seq: P.seq + 1 });
   P.aiState = 'loading';
   render();
   askAI(text, P.seq);
@@ -220,11 +223,16 @@ export function runIdea(text) {
 export function setupProposer() {
   $('p-form').addEventListener('submit', e => { e.preventDefault(); const v = $('p-text').value.trim(); if (v.length < 4) { $('p-text').focus(); return; } navigate('#/proposer/' + encodeURIComponent(v)); });
   $('p-text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $('p-form').requestSubmit(); } });
-  on($('p-examples'), 'click', '[data-example]', el => navigate('#/proposer/' + encodeURIComponent(el.dataset.example)));
   on($('p-out'), 'click', '[data-open]', el => openLegislator(el.dataset.open, P.topic));
-  on($('p-out'), 'click', '[data-area]', el => { P.topic = el.dataset.area; P.picked = true; P.subPicked = false; render(); });
-  on($('p-out'), 'click', '[data-sub]', el => { P.sub = el.dataset.sub; P.picked = true; P.subPicked = true; render(); });
+  on($('p-hero'), 'click', '[data-area]', el => { P.topic = el.dataset.area; P.picked = true; P.subPicked = false; render(); });
+  on($('p-hero'), 'click', '[data-sub]', el => { P.sub = el.dataset.sub; P.picked = true; P.subPicked = true; render(); });
+  on($('p-hero'), 'click', '[data-act]', el => {
+    const act = el.dataset.act;
+    if (act === 'edit') { P.editing = !P.editing; render(); if (P.editing) $('p-text').focus(); else $('p-hero').querySelector('[data-act=edit]').focus(); }
+    else { P.refiling = !P.refiling; render(); $('p-hero').querySelector('[data-act=refile]').focus(); }
+  });
   on($('p-out'), 'click', '[data-act]', async el => {
+    if (el.dataset.act === 'tried') { P.allTried = true; render(); $('p-out').querySelectorAll('.rowlink')[6]?.focus(); return; }
     if (el.dataset.act === 'print') { document.body.classList.add('print-plan'); window.print(); document.body.classList.remove('print-plan'); }
     else { try { await navigator.clipboard.writeText(location.href); toast('Link copied.'); } catch (_) { toast('Copy the address from the address bar.'); } }
   });

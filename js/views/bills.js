@@ -14,31 +14,38 @@ const BY = { rules_v2: 'Rules v2', ai_review: 'AI-reviewed', manual: 'Fixed by a
 
 const officialUrl = (b) => `https://mgaleg.maryland.gov/mgawebsite/Legislation/Details/${b.bill_number.toLowerCase().replace(/^([a-z]+)(\d+)$/, (m, p, n) => p + n.padStart(4, '0'))}?ys=${b.year}RS`;
 
-export function billRow(b) {
-  return `<li class="bill-row"><button class="bill-line" data-bill="${b.id}">
-    <span class="bn">${esc(b.bill_number)}</span><span class="bt">${esc(b.title)}</span>
-    <span class="by">${b.year}, ${esc(topicLabel(b.topic))}${b.confidence && b.confidence !== 'high' ? `, <i class="conf conf-${b.confidence}">${b.confidence} confidence</i>` : ''}</span>
-    ${resultTag(b)}</button>
-    <button class="star ${WATCH.has(b.id) ? 'on' : ''}" data-star="${b.id}" aria-pressed="${WATCH.has(b.id)}" title="Watch this bill"><span class="sr">Watch ${esc(b.bill_number)}</span>★</button></li>`;
+// Bills as a table: number, title with one line of context, result, star.
+export function billTable(bills, { heading = 'Title and first committee', sub = b => esc(committeeName(b.committee) || topicLabel(b.topic)) } = {}) {
+  return `<table class="btable"><thead><tr><th scope="col">Bill</th><th scope="col">${heading}</th><th scope="col">Result</th><th scope="col"><span class="sr">Watch</span></th></tr></thead><tbody>${bills.map(b => `<tr>
+    <td class="bn">${esc(b.bill_number)}<span>${b.year}</span></td>
+    <td class="ttl"><button class="rowlink" data-bill="${b.id}">${esc(b.title)}</button><div class="sub">${sub(b)}</div></td>
+    <td class="res">${resultTag(b)}</td>
+    <td class="st"><button class="star ${WATCH.has(b.id) ? 'on' : ''}" data-star="${b.id}" aria-pressed="${WATCH.has(b.id)}" title="Watch this bill"><span class="sr">Watch ${esc(b.bill_number)}</span><span aria-hidden="true">★</span></button></td></tr>`).join('')}</tbody></table>`;
 }
+
+const PAGE = 25;
+let shown = PAGE, sorted = null;
+const newestFirst = () => sorted ||= [...STATE.index.billById.values()].map(b => [b, b.bill_number.replace(/\d.*/, ''), parseInt(b.bill_number.replace(/\D+/, ''), 10) || 0, (b.bill_number + ' ' + b.title).toLowerCase()])
+  .sort((a, b) => b[0].year - a[0].year || (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : a[2] - b[2]));
 
 export function renderBills() {
   const q = $('b-input').value.trim().toLowerCase(), tp = $('b-topic').value, oc = $('b-outcome').value, yr = $('b-year').value, rq = $('b-review').checked;
-  if (q.length < 2 && !tp && !oc && !yr && !rq) { $('b-rows').innerHTML = '<p class="empty">Search by number or words in the title, or pick a policy area.</p>'; $('b-count').textContent = ''; return; }
   const words = q.split(/\s+/).filter(Boolean);
-  const hits = [...STATE.index.billById.values()].filter(b =>
+  const hits = newestFirst().filter(([b, , , text]) =>
     (!tp || b.topic === tp || b.secondary === tp) && (!yr || String(b.year) === yr) &&
     (!oc || (oc === 'law' ? /^law/.test(b.result) : b.result === oc)) &&
     (!rq || b.confidence === 'low' || b.confidence === 'medium' || !b.topic) &&
-    (!words.length || words.every(w => (b.bill_number + ' ' + b.title).toLowerCase().includes(w))))
-    .sort((a, b) => b.year - a.year || a.bill_number.localeCompare(b.bill_number, 'en', { numeric: true }));
-  $('b-count').textContent = `${num(hits.length)} bill${hits.length === 1 ? '' : 's'}`;
-  $('b-rows').innerHTML = hits.length ? `<ul class="bill-list">${hits.slice(0, 150).map(billRow).join('')}</ul>${hits.length > 150 ? `<p class="note">Showing the first 150. Narrow the search to see the rest.</p>` : ''}` : '<p class="empty">No bills match. Try fewer words or clear a filter.</p>';
+    words.every(w => text.includes(w))).map(([b]) => b);
+  const any = q || tp || oc || yr || rq;
+  $('b-count').textContent = !hits.length ? 'No bills match' : any ? `${num(hits.length)} bill${hits.length === 1 ? ' matches' : 's match'}` : `All ${num(hits.length)} bills, newest first`;
+  const sub = rq ? b => `${esc(topicLabel(b.topic))}, <span class="conf conf-${b.confidence}">${esc(b.confidence || 'no')} confidence</span>` : undefined;
+  const left = hits.length - shown;
+  $('b-rows').innerHTML = hits.length ? billTable(hits.slice(0, shown), rq ? { heading: 'Title and policy area', sub } : {}) + (left > 0 ? `<button class="btn btn-quiet more" data-more>${left <= 100 ? `Show the other ${left}` : 'Show 100 more'}</button>` : '') : '<p class="empty">Try fewer words or clear a filter.</p>';
 }
 
 export function renderWatch() {
   const bills = [...WATCH].map(id => STATE.billById[id]).filter(Boolean);
-  $('w-rows').innerHTML = bills.length ? `<ul class="bill-list">${bills.map(billRow).join('')}</ul>`
+  $('w-rows').innerHTML = bills.length ? billTable(bills)
     : '<p class="empty">Nothing on your watchlist yet. Star (★) any bill in Bills to keep it here. The list is saved in this browser.</p>';
 }
 
@@ -107,7 +114,9 @@ const subOpts = (topic, sel) => '<option value="">None</option>' + (STATE.topicB
 export function setupBills() {
   $('b-topic').innerHTML = '<option value="">All policy areas</option>' + STATE.topics.filter(t => !t.legacy).map(t => `<option value="${t.code}">${esc(t.label)}</option>`).join('');
   $('b-year').innerHTML = '<option value="">All sessions</option>' + STATE.index.years.map(y => `<option>${y}</option>`).join('');
-  ['b-input', 'b-topic', 'b-outcome', 'b-year', 'b-review'].forEach(id => $(id).addEventListener('input', renderBills));
+  ['b-input', 'b-topic', 'b-outcome', 'b-year', 'b-review'].forEach(id => $(id).addEventListener('input', () => { shown = PAGE; renderBills(); }));
+  $('b-form').addEventListener('submit', e => { e.preventDefault(); $('b-count').scrollIntoView({ block: 'start' }); });
+  on($('b-rows'), 'click', '[data-more]', () => { const n = shown; shown += 100; renderBills(); $('b-rows').querySelectorAll('.rowlink')[n]?.focus(); });
   // #dbody's [data-bill]/[data-leg] clicks are handled once, in setupLegislatorDrawer.
   for (const root of [$('b-rows'), $('w-rows'), $('p-out')]) on(root, 'click', '[data-bill]', el => openBill(el.dataset.bill));
   for (const root of [$('b-rows'), $('w-rows'), $('dbody'), $('p-out')]) {
